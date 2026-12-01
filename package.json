@@ -1,0 +1,1 @@
+{"description":"Tiny Robot Coffee Buddy Art Jam — the cutest tiny robot buddy holding a cup of coffee, as a 1024x1024 PNG for make.fun","engines":{"node":">=22.18"},"license":"MIT","name":"tiny-robot-coffee-buddy","scripts":{"start":"node main.ts"},"type":"module","version":"1.0.0"}
