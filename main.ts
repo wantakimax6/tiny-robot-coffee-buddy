@@ -2,7 +2,8 @@
 //
 // What it does: ships one square PNG picture (robot-coffee-buddy.png,
 // 1024x1024, under 1 MiB) of the cutest tiny robot buddy holding a cup of
-// coffee, validates it against the bounty gate, and writes it to
+// coffee, validates it against the bounty gate (signature, IHDR
+// dimensions, CRC-32 of every chunk, at most 1 MiB), and writes it to
 // $MAKEFUN_OUTPUT_DIR/entry.png (default /output/entry.png).
 //
 // The picture itself is a finished illustration generated in this build
@@ -50,6 +51,73 @@ const width = bytes.readUInt32BE(16);
 const height = bytes.readUInt32BE(20);
 if (width !== EXPECTED_WIDTH || height !== EXPECTED_HEIGHT) {
   fail(`picture is ${width}x${height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`);
+}
+
+// Gate 2b (added in the revision pass): walk every PNG chunk and verify
+// its CRC-32 (type + data, PNG polynomial 0xEDB88320). The gates above
+// only check the signature and the dimensions at a fixed offset, so a file
+// with a corrupted IDAT payload, a second IHDR, or trailing bytes glued
+// after IEND would still pass them. The chunk walk closes that gap: it
+// rejects a bad CRC on any chunk, a duplicate IHDR, a missing IDAT or
+// IEND, a truncated/overrunning chunk, and any data after IEND.
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (const b of buf) crc = CRC_TABLE[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+{
+  let offset = 8; // just after the 8-byte signature
+  let first = true;
+  let seenIdat = false;
+  let seenIend = false;
+  while (offset < bytes.length) {
+    if (offset + 8 > bytes.length) {
+      fail("PNG is truncated: incomplete chunk header");
+    }
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.subarray(offset + 4, offset + 8).toString("ascii");
+    if (offset + 12 + length > bytes.length) {
+      fail(`PNG chunk ${type} overruns the end of the file`);
+    }
+    const storedCrc = bytes.readUInt32BE(offset + 8 + length);
+    const computedCrc = crc32(bytes.subarray(offset + 4, offset + 8 + length));
+    if (storedCrc !== computedCrc) {
+      fail(
+        `PNG chunk ${type} has a bad CRC (stored 0x${storedCrc.toString(16).padStart(8, "0")}, ` +
+          `computed 0x${computedCrc.toString(16).padStart(8, "0")}) — file is corrupted`,
+      );
+    }
+    if (first) {
+      if (type !== "IHDR" || length !== 13) {
+        fail(`first PNG chunk must be a 13-byte IHDR, got ${type} (${length} bytes)`);
+      }
+      first = false;
+    } else if (type === "IHDR") {
+      fail("PNG has a second IHDR chunk");
+    }
+    if (type === "IDAT") seenIdat = true;
+    if (type === "IEND") {
+      if (length !== 0) fail("IEND chunk must be empty");
+      if (offset + 12 + length !== bytes.length) {
+        fail("PNG has trailing data after the IEND chunk");
+      }
+      seenIend = true;
+    }
+    offset += 12 + length;
+  }
+  if (!seenIdat) fail("PNG has no IDAT chunk (no image data)");
+  if (!seenIend) fail("PNG is missing its IEND chunk");
 }
 
 // Gate 3: size — at most 1 MiB.
